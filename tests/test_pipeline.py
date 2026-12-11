@@ -356,6 +356,24 @@ class TestPipelineWorker(unittest.IsolatedAsyncioTestCase):
         await worker.run(WorkerParams(task_manager=TaskManager()))
         assert worker.has_finished()
 
+    async def test_run_returns_when_all_tasks_cancelled_at_once(self):
+        # Closing the loop cancels every task in one sweep, as asyncio.run
+        # does. The push task then never reads the CancelFrame, so the
+        # post-cancel wait in run() must be bounded or it never returns.
+        worker = PipelineWorker(Pipeline([IdentityFilter()]), cancel_timeout_secs=0.2)
+        worker_run = asyncio.create_task(worker.run(WorkerParams(task_manager=TaskManager())))
+
+        while worker._process_push_task is None:
+            await asyncio.sleep(0)
+
+        push_task = worker._process_push_task
+        worker_run.cancel()
+        push_task.cancel()
+
+        done, pending = await asyncio.wait({worker_run}, timeout=3.0)
+        assert worker_run in done, "run() did not return after the tasks were cancelled at once"
+        assert worker_run.cancelled()
+
     async def test_task_observers(self):
         frame_received = False
 

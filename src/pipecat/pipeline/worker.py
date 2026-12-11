@@ -930,8 +930,26 @@ class PipelineWorker(BaseWorker):
                 # We have been cancelled from outside, let's just cancel everything.
                 await self._cancel()
                 # Wait again for pipeline to finish. This time we have really
-                # cancelled, so it should really finish.
-                await self._wait_for_pipeline_finished()
+                # cancelled, so it should really finish. The wait is bounded
+                # because the cancellation may be part of a sweep that
+                # cancelled every task at once, the way asyncio.run closing
+                # its loop does: then the push task never reads the
+                # CancelFrame and ``_finished_event`` is never set. If the
+                # push task is already gone there is nothing left that could
+                # set it, so there is nothing to wait for; otherwise wait
+                # only up to ``cancel_timeout_secs``. The ``finally`` block
+                # cancels the remaining tasks either way.
+                if self._process_push_task and not self._process_push_task.done():
+                    try:
+                        await asyncio.wait_for(
+                            self._wait_for_pipeline_finished(),
+                            timeout=self._cancel_timeout_secs,
+                        )
+                    except TimeoutError:
+                        logger.warning(
+                            f"{self}: timeout waiting for the cancellation to finish "
+                            "(tasks were cancelled at once?), cleaning up."
+                        )
                 # Re-raise in case there's more cleanup to do.
                 raise
         finally:
